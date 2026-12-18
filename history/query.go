@@ -48,10 +48,9 @@ func Query(query string, limit int, parallel bool) []*Entry {
 
 	db = db.Where("visit_count > 0").Where("hidden = 0")
 	db = db.Order("last_visit_time desc")
-	if query != "" {
-		titleOrUrl := "%" + query + "%"
-		slog.Info("Starting query:", "titleOrUrl", titleOrUrl)
-		db = db.Where("title like ? or url like ?", titleOrUrl, titleOrUrl)
+	for _, term := range strings.Fields(query) {
+		pattern := "%" + term + "%"
+		db = db.Where("(title LIKE ? OR url LIKE ?)", pattern, pattern)
 	}
 	if limit > 0 {
 		db = db.Limit(limit)
