@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -47,18 +46,27 @@ func Query(query string, limit int, parallel bool) []*Entry {
 	}
 
 	db = db.Where("visit_count > 0").Where("hidden = 0")
-	db = db.Order("last_visit_time desc")
-	for _, term := range strings.Fields(query) {
+	db = db.Order("last_visit_time DESC, url ASC")
+	terms := strings.Fields(query)
+	for _, term := range terms {
 		pattern := "%" + term + "%"
 		db = db.Where("(title LIKE ? OR url LIKE ?)", pattern, pattern)
 	}
-	if limit > 0 {
+	// A frequent older page may outrank a recent one. Only an empty
+	// query can be limited before ranking.
+	if len(terms) == 0 && limit > 0 {
 		db = db.Limit(limit)
 	}
 
 	var entries []*EntryDao
 	db.Find(&entries)
 	entries = filter(entries)
+	if len(terms) > 0 {
+		rankEntries(entries, terms)
+		if limit > 0 && len(entries) > limit {
+			entries = entries[:limit]
+		}
+	}
 	if parallel {
 		return toEntriesParallel(entries)
 	}
@@ -103,10 +111,11 @@ func toEntriesParallel(daoList []*EntryDao) []*Entry {
 		slog.Error("Open Favicon database", "error", err)
 	}
 
-	var entries []*Entry
+	// Preserve the search order regardless of which goroutine finishes first.
+	entries := make([]*Entry, len(daoList))
 	mu := sync.Mutex{}
 	var wg sync.WaitGroup
-	for _, dao := range daoList {
+	for i, dao := range daoList {
 		wg.Add(1)
 
 		go func() {
@@ -117,14 +126,11 @@ func toEntriesParallel(daoList []*EntryDao) []*Entry {
 
 			entry := toEntry(dao)
 			entry.Icon = ObtainIcon(db, dao)
-			entries = append(entries, entry)
+			entries[i] = entry
 		}()
 	}
 	wg.Wait()
 	slog.Info("toEntriesParallel", "elapsed", time.Since(start))
-	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].LastVisitTime.After(entries[j].LastVisitTime)
-	})
 	return entries
 }
 
